@@ -106,7 +106,7 @@ def test_update_dat_script_field_insert(original_dat_script, tmp_path):
         - DATEINC remains correctly placed in the second line.
     """
     # Run the function to update the script
-    new_patient_id, new_patient_name, new_series_uid, dateinc, new_dat_script = update_dat_script_file(
+    new_patient_id, new_patient_name, dateinc, new_dat_script = update_dat_script_file(
         str(original_dat_script), str(tmp_path)
     )
 
@@ -123,6 +123,35 @@ def test_update_dat_script_field_insert(original_dat_script, tmp_path):
 
     # Verify DATEINC is correctly placed in the second line
     assert f'<p t="DATEINC">{dateinc}</p>' in lines[1]
+
+    series_uid_line = next(line for line in lines if 'n="SeriesInstanceUID"' in line)
+    assert "@hashuid(@UIDROOT,this)" in series_uid_line
+
+
+def test_update_dat_script_preserves_series_uid_hashuid(tmp_path):
+    """Test that an existing per-series SeriesInstanceUID rule is not replaced with a literal UID."""
+    original_dat_script_path = tmp_path / "original_dat_script.script"
+    with open(original_dat_script_path, "w") as f:
+        f.write("<script>\n")
+        f.write(' <p t="DATEINC">-26</p>\n')
+        f.write(' <p t="UIDROOT">1.2.826.0.1.3680043.8.498</p>\n')
+        f.write(
+            ' <e en="T" t="0020000e" n="SeriesInstanceUID">@hashuid(@UIDROOT,this)</e>\n'
+        )
+        f.write("</script>\n")
+
+    _, _, _, new_dat_script = update_dat_script_file(
+        str(original_dat_script_path), str(tmp_path)
+    )
+
+    with open(new_dat_script, "r") as f:
+        content = f.read()
+
+    series_uid_line = next(line for line in content.splitlines() if 'n="SeriesInstanceUID"' in line)
+    assert content.count('n="SeriesInstanceUID"') == 1
+    assert series_uid_line.strip() == (
+        '<e en="T" t="0020000e" n="SeriesInstanceUID">@hashuid(@UIDROOT,this)</e>'
+    )
 
 
 @patch("os.walk")

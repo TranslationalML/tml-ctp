@@ -33,7 +33,6 @@ import random
 import uuid
 import pydicom
 import tempfile
-from pydicom.uid import generate_uid
 from typing import Tuple
 from pathlib import Path
 
@@ -143,7 +142,7 @@ def run_dat(
         Exception: If the Docker run command fails with a non-zero return code.
     """
     # Update the DAT script with new PatientID, PatientName and DATEINC values
-    (new_patient_id, new_patient_name, new_series_uid, dateinc, updated_dat_script) = update_dat_script_file(
+    (new_patient_id, new_patient_name, dateinc, updated_dat_script) = update_dat_script_file(
         dat_script, temp_dir, new_patient_id=new_patient_id, dateinc=dateinc
     )
     # Get the set of all patient names saved in dicoms
@@ -168,7 +167,7 @@ def run_dat(
             f"with the following error:\n {process.stderr}"
         )
     # Check if patient name present in output folder
-    check_and_rename_dicom_files(output_folder, patient_identifiers_set, str(new_series_uid))
+    check_and_rename_dicom_files(output_folder, patient_identifiers_set, str(new_patient_id))
     return (new_patient_id, new_patient_name, dateinc)
 
 
@@ -176,7 +175,6 @@ def update_dat_script_file(
     original_dat_script: str, temp_dir: str, new_patient_id: str = None, dateinc: int = None
 ) -> Tuple[str, str, int, str]:
     """Update the DAT script with a new DATEINC value, a new PatientID, and new random UUID for PatientName.
-    Additionally, update or add SeriesInstanceUID.
 
     If `new_patient_id` is `None`, a new random UUID for the PatientID is generated.
     If `dateinc` is `None`, a new random DATEINC value is generated between -30 and 30.
@@ -186,7 +184,8 @@ def update_dat_script_file(
     and the modifications are applied to this new script.
 
     If the PatientID line or the PatientName line does not exist, they are appended to the end of the file.
-    If the SeriesInstanceUID line does not exist, it is inserted before the closing </script> tag.
+    If the SeriesInstanceUID line does not exist, a per-series `@hashuid(@UIDROOT,this)` rule is inserted.
+    Existing SeriesInstanceUID rules are left unchanged so each series keeps a distinct anonymized UID.
 
     Args:
         original_dat_script (str): Path to the original DAT script.
@@ -195,7 +194,7 @@ def update_dat_script_file(
         dateinc (int): New DATEINC value to use in the DAT script.
 
     Returns:
-        tuple: Tuple containing the new PatientID, PatientName, SeriesInstanceUID, DATEINC values, and the path to the modified DAT script.
+        tuple: Tuple containing the new PatientID, PatientName, DATEINC values, and the path to the modified DAT script.
 
     Raises:
         ValueError: If the DATEINC is not found in the second line of the DAT script.
@@ -254,34 +253,21 @@ def update_dat_script_file(
         # If the PatientName line does not exist, append it to the end
         lines.insert(end_script_index, f'<e en="T" t="00100010" n="PatientName">{new_patient_name}</e>\n')
 
-    # Find the line with UIDROOT and extract its value
+    # Ensure UIDROOT is present for per-series UID hashing
     uidroot_line = next((line for line in lines if 't="UIDROOT"' in line), None)
-    if uidroot_line:
-        uidroot_value = uidroot_line.split('>')[1].split('<')[0]  # Extract the value between the tags
-        # Ensure the prefix ends with a period
-        if not uidroot_value.endswith('.'):
-            uidroot_value += '.'
-    else:
-        # If UIDROOT line does not exist, insert it before the closing </script> tag
+    if uidroot_line is None:
         default_uidroot = '1.2.826.0.1.3680043.8.498'
         lines.insert(end_script_index, f'<p t="UIDROOT">{default_uidroot}</p>\n')
-        
-        # Use the default value with a period for the prefix
-        uidroot_value = f'{default_uidroot}.'
 
-    # Generate a new SeriesInstanceUID
-    new_series_uid = generate_uid(prefix=uidroot_value)
-    # Find the line that sets the SeriesInstanceUID and modify it
+    # Preserve existing per-series UID rules; only add one when missing
     series_uid_line_index = next(
         (i for i, line in enumerate(lines) if 'n="SeriesInstanceUID"' in line), None
     )
-    if series_uid_line_index is not None:
-        lines[series_uid_line_index] = (
-            f'<e en="T" t="0020000E" n="SeriesInstanceUID">{new_series_uid}</e>\n'
+    if series_uid_line_index is None:
+        lines.insert(
+            end_script_index,
+            '<e en="T" t="0020000e" n="SeriesInstanceUID">@hashuid(@UIDROOT,this)</e>\n',
         )
-    else:
-        # If the SeriesInstanceUID line does not exist, insert it before the closing </script> tag
-        lines.insert(end_script_index, f'<e en="T" t="0020000E" n="SeriesInstanceUID">{new_series_uid}</e>\n')
 
     with open(new_dat_script, "w") as f:
         f.writelines(lines)
@@ -289,10 +275,9 @@ def update_dat_script_file(
     return (
         new_patient_id,
         new_patient_name,
-        new_series_uid,
         dateinc,
         new_dat_script,
-    )  # Return the generated values and the path to the new script as a tuple
+    )
 
 
 def rename_ctp_output_subject_folders(CTP_output_folder: str, subject_folder: str):
